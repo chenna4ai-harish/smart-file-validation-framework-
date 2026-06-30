@@ -1,0 +1,7 @@
+[
+  {"Customer_ID": "0001234567", "Name": "John Doe", "DOB": "1990-05-12", "Status": "Open", "Amount": 100.50, "Active": true},
+  {"Customer_ID": "0009876543", "Name": "Jane Smith", "DOB": "1985-11-23", "Status": "Closed", "Amount": 250.00, "Active": false},
+  {"Customer_ID": "0001112223", "Name": "Bob Lee", "DOB": "2001-01-09", "Status": "Pending", "Amount": 75.25, "Active": true},
+  {"Customer_ID": "0005556667", "Name": "Amy Wong", "DOB": null, "Status": "Open", "Amount": 10, "Active": true},
+  {"Customer_ID": "0007778889", "Name": "Tom Hardy", "DOB": "1979-07-04", "Status": "Closed", "Amount": 300.99, "Active": false}
+]

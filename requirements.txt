@@ -1,0 +1,11 @@
+pandas
+pydantic
+python-dateutil
+regex
+clevercsv
+charset-normalizer
+orjson
+loguru
+gradio
+plotly
+pytest

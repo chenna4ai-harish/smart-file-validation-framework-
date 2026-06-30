@@ -1,0 +1,7 @@
+[
+  {"Customer_ID": "0001234567", "Name": "John Doe", "Status": "Open"},
+  {"Customer_ID": "123", "Name": "Jane Smith", "Status": "Closed"},
+  {"Customer_ID": "0001112223", "Name": "Bob Lee", "Status": "Unknown"},
+  {"Customer_ID": "0005556667", "Name": "", "Status": "Open"},
+  {"Customer_ID": "0007778889", "Name": "Tom Hardy", "Status": "Pending"}
+]

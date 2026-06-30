@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"./.venv/Scripts/python.exe\" -m pytest tests/test_rule_table.py -v)",
+      "Bash(\"./.venv/Scripts/python.exe\" -m pip install --quiet gradio)",
+      "Bash(\"./.venv/Scripts/python.exe\" -c \"import gradio; print\\(gradio.__version__\\)\")",
+      "Bash(\"./.venv/Scripts/python.exe\" cli.py profile sample_files/customers_sample.csv Customers --description \"Smoke test via CLI\" --profiles-dir /tmp_profiles_smoketest)",
+      "Bash(rm -rf /tmp_profiles_smoketest)",
+      "Bash(\"./.venv/Scripts/python.exe\" cli.py profile sample_files/customers_sample.csv CustomersCliTest --profiles-dir profiles_cli_smoketest)",
+      "Bash(\"./.venv/Scripts/python.exe\" cli.py list-profiles --profiles-dir profiles_cli_smoketest)",
+      "Bash(\"./.venv/Scripts/python.exe\" cli.py validate profiles_cli_smoketest/CustomersCliTest_v1.0.json sample_files/customers_sample.csv --output-dir reports_cli_smoketest)",
+      "Bash(rm -rf profiles_cli_smoketest reports_cli_smoketest)",
+      "Bash(./.venv/Scripts/python.exe -c ' *)",
+      "Bash(\"./.venv/Scripts/python.exe\" -m pytest tests/test_utils.py -v)",
+      "Bash(\"./.venv/Scripts/python.exe\" -m pytest tests/)",
+      "Bash(\"./.venv/Scripts/python.exe\" -m pytest tests/test_profiler.py -v)",
+      "Bash(\"./.venv/Scripts/python.exe\" -m pytest tests/test_profiler.py::test_profile_file_keeps_unnamed_column_with_real_data -v)",
+      "Bash(git add *)",
+      "Bash(git config *)"
+    ]
+  }
+}

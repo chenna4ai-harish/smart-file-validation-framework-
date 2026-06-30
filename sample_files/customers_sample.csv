@@ -1,0 +1,6 @@
+Customer_ID,Name,DOB,Status,Amount,Active
+0001234567,John Doe,1990-05-12,Open,100.50,true
+0009876543,Jane Smith,1985-11-23,Closed,250.00,false
+0001112223,Bob Lee,2001-01-09,Pending,75.25,true
+0005556667,Amy Wong,,Open,10,true
+0007778889,Tom Hardy,1979-07-04,Closed,300.99,false

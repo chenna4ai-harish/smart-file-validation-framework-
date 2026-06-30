@@ -1,0 +1,4 @@
+column_name,start,end
+ID,0,10
+NAME,11,21
+STATUS,22,29
