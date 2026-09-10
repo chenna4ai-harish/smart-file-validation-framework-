@@ -1,22 +1,26 @@
-# SFVF — Technical Documentation: Execution Flow & Module Reference
+# Technical Documentation: Execution Flow & Module Reference
 
-**Audience:** anyone who needs to understand how a file goes from "uploaded" to "validated report on disk," or who wants to call the backend directly from Python without Gradio.
+**Audience:** anyone who needs to understand how a file moves through either of this repo's two features — SFVF ("uploaded" to "validated report on disk") or the PartnerFiles Schema Monitor ("partner file on disk" to "drift report on disk") — or who wants to call either backend directly from Python without a UI.
 
-**Companion documents:** [requirements.md](requirements.md) (scope, rules, edge cases) and [implementation.md](implementation.md) (build history, decisions, what's done).
-
----
-
-## 1. The one rule that explains everything
-
-> **`app.py` contains zero business logic.** Every button click does exactly three things: collect inputs → call a function in `src/` → render what that function returned (or what it persisted to disk). `cli.py` calls the *same* `src/` functions. Nothing in `src/` imports `gradio`.
-
-If you remember nothing else from this document, remember that. It's why every flow below is described in terms of plain Python function calls — that's literally all `app.py` and `cli.py` are doing too.
+**Companion documents:** [requirements.md](requirements.md) (SFVF scope, rules, edge cases), [implementation.md](implementation.md) (SFVF build history — both predate the `src/` → `core/` rename covered here; treat their `src/` paths as `core/`), [partnerfiles_schema_monitor_spec.md](partnerfiles_schema_monitor_spec.md) (Schema Monitor requirements, including still-open items like real SAS support).
 
 ---
 
-## 2. The two flows
+## 0. The principle both features share
 
-There are exactly two things this system does. Everything else is support code around these two flows.
+> **`app.py` contains zero business logic.** It's a demo/dev harness — every button click does exactly three things: collect inputs → call a function in `core/` → render what that function returned (or what it persisted to disk). `cli.py` calls the *same* `core/` functions. Nothing in `core/` imports `gradio`. A future production UI would import the same `core/` package; if a UI needs new behavior, it goes in `core/`, never inline in `app.py`.
+
+And: **persisted files are the single source of truth.** Both features write their output to disk (`profiles/`, `reports/`, `partner_baselines/`) and read those exact files back to build previews — never a separate in-memory copy that could drift from what gets downloaded.
+
+Everything below is organized in two parts: **Part I — SFVF** (§§1–7) and **Part II — PartnerFiles Schema Monitor** (§§8–13).
+
+---
+
+# Part I — Smart File Validation Framework (SFVF)
+
+## 1. The two flows
+
+There are exactly two things SFVF does. Everything else is support code around these two flows.
 
 ### Flow A — Profile Creation ("teach the system what a valid file looks like")
 
@@ -84,18 +88,18 @@ saved profile (.json)         incoming file on disk
 
 ---
 
-## 3. Module-by-module reference
+## 2. Module-by-module reference
 
 Each module has exactly one job. Reading them in this order tells the story of a file's journey through the system.
 
-### `src/models.py` — the nouns
+### `core/models.py` — the nouns
 
-Pure data structures (Pydantic `BaseModel`s), zero logic, zero I/O. Every other module imports from here and nowhere else for shared types.
+Pure data structures (Pydantic `BaseModel`s), zero logic, zero I/O. Every other SFVF module imports from here and nowhere else for shared types.
 
 | Model | What it represents |
 |---|---|
 | `FileType` (enum) | `CSV`, `DELIMITED`, `PIPE_DELIMITED`, `TAB_DELIMITED`, `FIXED_WIDTH`, `JSON` |
-| `DataType` (enum) | `STRING`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `DATE` |
+| `DataType` (enum) | `STRING`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `DATE` — also reused by the Schema Monitor (Part II) |
 | `FileMetadata` | File-level facts detected by the profiler: encoding, delimiter, header presence, column count, and (fixed-width only) `colspecs` |
 | `ColumnMetadata` | Per-column facts detected by the profiler: data type, lengths, nullability, sample values, leading-zero/numeric flags, a guessed date format |
 | `LengthRule` / `DateRule` / `PrefixRule` / `SuffixRule` / `ContainsRule` / `CharacterClassRule` / `RegexRule` / `AllowedValuesRule` | One model per rule *type*. All fields optional — `None` means "this rule isn't configured for this column" |
@@ -109,7 +113,7 @@ Pure data structures (Pydantic `BaseModel`s), zero logic, zero I/O. Every other 
 
 Because these are Pydantic models, every one of them has `.model_dump()` (→ dict), `.model_dump_json()` (→ string), and `Model.model_validate_json(text)` (→ object) for free. That's the entire persistence mechanism for profiles — there's no custom serialization code anywhere.
 
-### `src/utils.py` — shared primitives
+### `core/utils.py` — shared primitives
 
 Tiny stateless helpers used by both `profiler.py` (to *detect* a date format from sample data) and `validator.py` (to *check* a value against a configured format). Centralized here so the two modules can't silently drift apart on what "a valid date" means.
 
@@ -119,20 +123,20 @@ Tiny stateless helpers used by both `profiler.py` (to *detect* a date format fro
 - `parse_date(value, format_labels=None)` — tries each candidate label in order, returns `(parsed_datetime, matched_label)` on the *first* match. This is also how "accept either `dd/MM/yyyy` or `dd-MM-yyyy`" works — `DateRule.formats` is just a list, and any value matching any one of them passes.
 - `detect_date_format(values)` — used only during profiling: returns a label only if **every** sample value matches it, used as a starting suggestion for the column's date rule (the user can still pick different/multiple formats).
 
-### `src/profiler.py` — "what does this file look like?"
+### `core/profiler.py` — "what does this file look like?"
 
 Three entry points, one per file shape. Each returns `(FileMetadata, list[ColumnMetadata])` (fixed-width also returns the inferred `colspecs` as a third value):
 
 - **`profile_file(path)`** — delimited files. Detects encoding (`charset_normalizer`), delimiter/quote char/header presence (`csv.Sniffer`), reads everything as strings (never lets pandas guess types — the profiler does its own type inference in `profile_column`), then profiles each column. Also infers a `FileType` label from the detected delimiter (`,`→CSV, `|`→PIPE_DELIMITED, `\t`→TAB_DELIMITED, anything else→DELIMITED). Drops trailing `Unnamed: N` columns that have no data (a common stray-trailing-comma export artifact — see requirements.md Edge Cases).
-- **`profile_fixed_width_file(path, header_exists=True)`** — fixed-width text files. `header_exists` is an explicit parameter (there's no delimiter for `csv.Sniffer` to use, so it can't be auto-detected). Infers column boundaries via `infer_fixed_width_colspecs` (a whitespace-gap heuristic — see §7 for its known limitation), then reads with `pd.read_fwf` and profiles each column.
+- **`profile_fixed_width_file(path, header_exists=True)`** — fixed-width text files. `header_exists` is an explicit parameter (there's no delimiter for `csv.Sniffer` to use, so it can't be auto-detected). Infers column boundaries via `infer_fixed_width_colspecs` (a whitespace-gap heuristic — see §7 for its known limitation), then reads with `pd.read_fwf` and profiles each column. Reused directly by the Schema Monitor's `FixedWidthSchemaReader` (Part II §9).
 - **`profile_json_file(path)`** — a flat JSON array of objects only (no nesting — POC scope). Validates the shape via `load_json_records`, unions all keys across records via `json_keys_union` (so records don't all need identical keys), stringifies every value via `json_value_to_str` (raises on nested dict/list values).
 - **`profile_fixed_width_file_from_colspecs(path, colspecs, header_exists=True)`** — same as `profile_fixed_width_file` but skips boundary *inference* entirely and reads with the boundaries you hand it. This exists so a user-supplied Layout Definition CSV (see §7) can correct a bad auto-detection by re-reading the file with the right shape, rather than patching names onto a wrongly-shaped result.
 
-`profile_column(name, raw_values)` is the shared per-column logic all three entry points call: given a column name and its raw string values, it infers data type (date → integer → decimal → boolean → string, in that priority order), min/max/avg length, nullability, leading-zero flag, and up to 5 distinct sample values.
+`profile_column(name, raw_values)` is the shared per-column logic all three entry points call: given a column name and its raw string values, it infers data type (date → integer → decimal → boolean → string, in that priority order), min/max/avg length, nullability, leading-zero flag, and up to 5 distinct sample values. This is the same type-inference logic the Schema Monitor's `DelimitedSchemaReader`/`FixedWidthSchemaReader` reuse (Part II §9) — the two features never maintain separate "what type is this value" logic.
 
 `ProfilingError` is the one exception type this module raises — for a missing file, an empty file, a corrupt/unparseable file, or JSON that doesn't match the flat-array-of-objects shape.
 
-### `src/json_generator.py` — "assemble a profile, and edit-table plumbing"
+### `core/json_generator.py` — "assemble a profile, and edit-table plumbing"
 
 Two unrelated responsibilities live here because both are about *converting between user-facing representations and the model objects*:
 
@@ -147,9 +151,9 @@ The one function that turns profiler output + your chosen rules into a `Validati
 
 **5. Layout Definition CSV** (`parse_layout_definition`, `apply_column_layout`) — an alternative to typing column names/positions into widgets by hand. `parse_layout_definition(csv_path)` reads a `column_name[,start,end]` CSV and returns `(column_names, colspecs_or_None)`. `apply_column_layout(columns_metadata, column_names)` renames detected columns *positionally* to match (raises `ValueError` on a count mismatch — see §7 for why colspecs changes need re-profiling, not just renaming).
 
-### `src/profile_manager.py` — persistence and lifecycle
+### `core/profile_manager.py` — persistence and lifecycle
 
-Thin wrapper around reading/writing `ValidationProfile` JSON files. Every function takes/returns plain `Path`s and `ValidationProfile` objects — no Gradio, no global state.
+Thin wrapper around reading/writing `ValidationProfile` JSON files. Every function takes/returns plain `Path`s and `ValidationProfile` objects — no Gradio, no global state. This is the template `core/schema_baseline_manager.py` follows for the Schema Monitor (Part II §9).
 
 - `save_profile(profile, profiles_dir="profiles")` → writes `profiles/<name>_v<version>.json`, returns the path.
 - `load_profile(path)` → reads and validates a profile JSON back into a `ValidationProfile`. Raises `ProfileNotFoundError` if the path doesn't exist.
@@ -157,7 +161,7 @@ Thin wrapper around reading/writing `ValidationProfile` JSON files. Every functi
 - `delete_profile(path)` → removes the file.
 - `clone_profile(source_path, new_profile_name, new_version)` → loads, renames, re-saves as a new file (used instead of in-place editing in the POC).
 
-### `src/validator.py` — the validation engine
+### `core/validator.py` — the validation engine
 
 This is the module with the most going on. Read it top to bottom as: *schema check → per-cell rule evaluation → cross-row uniqueness → aggregation*.
 
@@ -169,6 +173,8 @@ This is the module with the most going on. Read it top to bottom as: *schema che
 
 **`check_schema(profile, file_columns)`** — compares the file's column names against the profile's expected names (order-independent when there's a header). On any mismatch it raises `SchemaMismatchError` with a message listing exactly what's missing and what's unexpected. **Design decision:** a schema mismatch fails the *entire file*, not just the misaligned rows — partial validation against a misaligned schema risks silently validating the wrong data (see requirements.md Edge Cases: Schema Drift).
 
+**Important distinction from the Schema Monitor (Part II):** this function is a pass/fail *gate* for row-level validation — it only checks name-set membership, order-independent, with no notion of column order, type, or rename. The Schema Monitor's `schema_diff.compare_schemas` (Part II §9) is a different, purpose-built comparison that *does* detect order/type/rename — it is not built on top of `check_schema` and never will be, because the two have different jobs (validation gate vs. structured drift report).
+
 **`validate_cell(value, rules) -> list[(validation_type, message)]`** — the core per-cell logic. Empty string is checked against `Mandatory` and returns immediately (an empty value has nothing else meaningful to check). Otherwise every configured rule on `rules` (a `ColumnValidationRules`) is evaluated independently and *all* failures are collected — no short-circuiting on the first failure. One subtlety: if both `data_type=DATE` and a `date` rule are configured, the generic `Datatype` check is skipped, because the `Date` rule is strictly more specific (it knows the actual allowed formats) and running both would report the same bad value as two separate errors.
 
 **`validate_dataframe(profile, df, file_name) -> ValidationResult`** — iterates every row × every configured column, calling `validate_cell`, collecting every `ValidationErrorDetail`, tracking which row indices had *any* failure. Then runs `_check_unique_constraints` across the whole DataFrame (groups by the constraint's column(s), flags every row in any group with more than one member). Finally aggregates into a `ValidationSummary` (counts, percentages, timing via `time.perf_counter`, and two `Counter`-based breakdowns: errors by rule type, errors by column).
@@ -177,17 +183,17 @@ This is the module with the most going on. Read it top to bottom as: *schema che
 
 `SchemaMismatchError` is the one exception type unique to this module.
 
-### `src/report_writer.py` — persisting results
+### `core/report_writer.py` — persisting results
 
-The function you call for the full Flow B (§2): **`generate_reports(profile, file_path, output_dir="reports") -> dict[str, Path]`**. Internally: `load_file_for_profile` once, `validate_dataframe` once, then writes all three files and returns their paths:
+The function you call for the full Flow B (§1): **`generate_reports(profile, file_path, output_dir="reports") -> dict[str, Path]`**. Internally: `load_file_for_profile` once, `validate_dataframe` once, then writes all three files and returns their paths:
 
 - `error_report.csv` — one row per `ValidationErrorDetail` (Row Number, Column Name, Actual Value, Validation Rule, Error Message).
 - `passed_records.csv` — the original DataFrame with every failed row index dropped.
 - `summary_report.json` — `ValidationSummary` serialized directly.
 
-These three files **are** the result — there is no separate in-memory copy that the UI renders from. `app.py` calls `generate_reports`, then opens these exact files to build its preview tables. If the downloaded file and the on-screen preview ever showed different data, that would be a bug in *this* design principle, not a coincidence to patch around.
+These three files **are** the result — there is no separate in-memory copy that the UI renders from. `app.py` calls `generate_reports`, then opens these exact files to build its preview tables. If the downloaded file and the on-screen preview ever showed different data, that would be a bug in *this* design principle, not a coincidence to patch around. `core/partner_monitor.py`'s `run_schema_check_report` (Part II §9) plays the identical role for the Schema Monitor.
 
-### `app.py` — Gradio UI (presentation only)
+### `app.py` — Gradio UI (presentation only, SFVF tabs)
 
 Three tabs, each wired to backend functions with no logic of its own beyond input collection and rendering:
 
@@ -195,11 +201,11 @@ Three tabs, each wired to backend functions with no logic of its own beyond inpu
 2. **Profile Management** — `list_profiles_with_paths` / `load_profile` / `delete_profile` / `clone_profile`, all called directly.
 3. **File Validation** — select a saved profile + upload an incoming file → `handle_validate_file` calls `generate_reports`, then reads the three output files back with `pandas.read_csv`/`json.loads` to render previews and offer downloads.
 
-If you're tracing "what happens when I click X," every `handle_*` function in `app.py` is a 5–15 line wrapper — that brevity is the point.
+If you're tracing "what happens when I click X," every `handle_*` function in `app.py` is a 5–15 line wrapper — that brevity is the point. (`app.py` currently has no tab for the Schema Monitor — it's CLI-only for now; see Part II §9's `cli.py` note.)
 
 ### `cli.py` — headless proof / scripting entry point
 
-Three subcommands, each a thin `argparse` wrapper around the exact same `src/` functions `app.py` calls:
+`cli.py` is shared by both features — same `argparse` subcommand pattern throughout, each subcommand a thin wrapper around `core/` functions:
 
 ```bash
 python cli.py profile sample.csv my_profile --file-type delimited
@@ -208,30 +214,30 @@ python cli.py validate profiles/my_profile_v1.0.json incoming.csv --output-dir r
 python cli.py list-profiles
 ```
 
-`cmd_profile` profiles the sample, optionally applies a layout definition, calls `build_profile` (with no rules — `cli.py` doesn't have a rule-editing UI, it's meant for quick profile scaffolding or scripted pipelines, not interactive rule authoring), and saves it. `cmd_validate` calls `generate_reports` and prints the summary JSON plus the three output paths.
+`cmd_profile` profiles the sample, optionally applies a layout definition, calls `build_profile` (with no rules — `cli.py` doesn't have a rule-editing UI, it's meant for quick profile scaffolding or scripted pipelines, not interactive rule authoring), and saves it. `cmd_validate` calls `generate_reports` and prints the summary JSON plus the three output paths. (The Schema Monitor's subcommands, `partner-schema-check` and `partner-list-baselines`, are documented in Part II §9.)
 
 ---
 
-## 4. Why this split exists
+## 3. Why this split exists
 
 Two design constraints, both intentional, both worth knowing before you extend anything:
 
-1. **Decoupling.** `src/` has no Gradio import anywhere. This is enforced by convention, not by a lint rule — but `cli.py` existing and working is the proof that it holds. If you ever add a function to `src/` that needs `gr.Error` or any other Gradio symbol, that's a sign the function belongs in `app.py` instead.
+1. **Decoupling.** `core/` has no Gradio import anywhere. This is enforced by convention, not by a lint rule — but `cli.py` existing and working is the proof that it holds. If you ever add a function to `core/` that needs `gr.Error` or any other Gradio symbol, that's a sign the function belongs in `app.py` instead.
 2. **Load once, validate once.** `load_file_for_profile` and `validate_dataframe` are split apart specifically so `report_writer.generate_reports` can call each exactly once and reuse both the DataFrame and the `ValidationResult` for all three output files. Don't reach for `validate_file` (the convenience wrapper) from inside something that also needs the report files — call `load_file_for_profile` + `validate_dataframe` yourself, or just call `generate_reports`.
 
 ---
 
-## 5. Calling it from plain Python (no Gradio at all)
+## 4. Calling it from plain Python (no Gradio at all)
 
 This is the part that matters most if you're scripting or embedding SFVF in another pipeline. Everything below is real, importable code — none of it is Gradio-specific, and it's exactly what `cli.py` does under the hood (just without `argparse`).
 
-### 5a. Profile a sample file and save a profile, with rules
+### 4a. Profile a sample file and save a profile, with rules
 
 ```python
-from src.profiler import profile_file
-from src.json_generator import build_profile
-from src.profile_manager import save_profile
-from src.models import (
+from core.profiler import profile_file
+from core.json_generator import build_profile
+from core.profile_manager import save_profile
+from core.models import (
     ColumnValidationRules, LengthRule, AllowedValuesRule, UniqueConstraint,
 )
 
@@ -266,12 +272,12 @@ Columns you don't mention in `column_rules` get `ColumnValidationRules()` (no ru
 
 For fixed-width or JSON samples, swap step 1 for `profile_fixed_width_file(path, header_exists=...)` (also returns `colspecs` as a third value — `build_profile` already reads it off `file_metadata`, you don't need to pass it separately) or `profile_json_file(path)`.
 
-### 5b. Validate a file against a saved profile and get reports on disk
+### 4b. Validate a file against a saved profile and get reports on disk
 
 ```python
 from pathlib import Path
-from src.profile_manager import load_profile
-from src.report_writer import generate_reports
+from core.profile_manager import load_profile
+from core.report_writer import generate_reports
 
 profile = load_profile("profiles/orders_v1.0.json")
 paths = generate_reports(
@@ -288,14 +294,14 @@ print(paths)
 
 That's the entire Flow B. If your use case is "validate this file and write the standard three reports," `generate_reports` is the one function you need — exactly what `app.py`'s validation tab and `cli.py validate` both call.
 
-### 5c. Validate in memory only (no files written)
+### 4c. Validate in memory only (no files written)
 
 If you just need pass/fail counts and don't care about the CSV/JSON report files (e.g. inside a larger pipeline that wants a boolean gate):
 
 ```python
-from src.profile_manager import load_profile
-from src.validator import validate_file, SchemaMismatchError
-from src.profiler import ProfilingError
+from core.profile_manager import load_profile
+from core.validator import validate_file, SchemaMismatchError
+from core.profiler import ProfilingError
 
 profile = load_profile("profiles/orders_v1.0.json")
 try:
@@ -314,19 +320,19 @@ if result.summary.failed_records > 0:
 
 `result` is a `ValidationResult` (see `models.py`): `.summary` for aggregates, `.errors` for the full per-cell detail list, `.failed_row_indices` for which 0-based row positions had at least one failure.
 
-### 5d. Both exceptions you need to handle
+### 4d. Both exceptions you need to handle
 
-Every profiling/loading function in this codebase raises one of exactly two exception types — there's no third kind to worry about:
+Every profiling/loading function in SFVF raises one of exactly two exception types — there's no third kind to worry about:
 
 - **`profiler.ProfilingError`** — the *sample* (or, during validation, the incoming) file itself couldn't be read or doesn't match the expected shape (missing, empty, corrupt encoding, JSON not a flat array of objects, etc.).
 - **`validator.SchemaMismatchError`** — the file's columns don't match what the profile expects (missing column, extra column, wrong count for a headerless file).
 
 Both have a human-readable `str(exc)` — that's literally what `app.py` shows in its error banners (`raise gr.Error(str(exc)) from exc`), so printing/logging the exception directly is enough; there's no structured error code to parse.
 
-### 5e. List/manage profiles without the UI
+### 4e. List/manage profiles without the UI
 
 ```python
-from src.profile_manager import list_profiles, delete_profile, clone_profile
+from core.profile_manager import list_profiles, delete_profile, clone_profile
 
 for profile in list_profiles():
     print(profile.profile_name, profile.version, profile.file_type.value)
@@ -338,7 +344,7 @@ clone_profile(
 
 ---
 
-## 6. Where things live on disk
+## 5. Where SFVF's things live on disk
 
 ```
 profiles/<name>_v<version>.json     ← saved ValidationProfile, one file per name+version
@@ -353,8 +359,232 @@ Both `profiles/` and `reports/<dir>/` are created automatically (`Path.mkdir(par
 
 ---
 
-## 7. Two flow details worth knowing before you script around them
+## 6. Two flow details worth knowing before you script around them
 
 **Schema mismatch fails the whole file.** If even one column is missing or unexpected, `check_schema` raises before any row-level validation runs — you get zero partial results, by design (see requirements.md Edge Cases: Schema Drift). If you need partial validation on a known-different schema, you need a different profile, not a flag on this one.
 
 **Fixed-width colspecs are never re-inferred at validation time.** They're inferred once during profiling (or supplied via a Layout Definition CSV — see implementation.md Step 7.1) and persisted on the `ValidationProfile`. `_load_fixed_width_dataframe` raises `SchemaMismatchError` if `profile.colspecs` is empty rather than trying to re-detect boundaries from the incoming file, because two different files re-inferring independently could silently land on different boundaries. If your fixed-width files have unreliable auto-detected boundaries (e.g. a column whose values contain a space that happens to align across every sample row — a known limitation of the whitespace-gap heuristic), correct them once via the Layout Definition CSV at profiling time, not per validation run.
+
+---
+
+# Part II — PartnerFiles Schema Monitor
+
+## 7. The one flow
+
+One flow: read a partner file's current schema, find (or bootstrap) a baseline to compare it against, diff the two, and always persist what was just read as the new baseline.
+
+```
+config/partner_config.json                target: --market --et --pattern --yymm
+   (PartnerFilesConfig)                              │
+        │                                            │
+        ▼                                            ▼
+┌────────────────────────────────────────────────────────────────┐
+│                      partner_paths.py                            │
+│  resolve_et_dir(root, market, et)                                 │  → normalize_root handles
+│    -> {root}/{market}/{et}, raises PartnerPathError if missing     │    local vs UNC roots — the
+│  list_matching_files(et_dir, pattern, yymm)                        │    only place separator
+│    -> sorted glob matches; first is canonical for v1                │    style is dealt with.
+└────────────────────────────────────────────────────────────────┘
+        │  current file (first sorted match)
+        ▼
+┌────────────────────────────────────────────────────────────────┐
+│                      schema_readers.py                            │
+│  read_partner_schema(file, market, et, yymm, file_format)          │  → file_format comes from
+│    dispatches to a SchemaReader (Delimited / FixedWidth / Sas)     │    partner_config.resolve_
+│    -> PartnerSchemaSnapshot (current)                               │    file_format — never
+└────────────────────────────────────────────────────────────────┘      sniffed from extension.
+        │
+        ▼
+┌────────────────────────────────────────────────────────────────┐
+│              schema_baseline_manager.py + partner_paths.py        │
+│  load_baseline(market, et) — if found, this is the baseline        │
+│  else: walk_back_yymm(target_yymm, lookback) and try each prior     │
+│    month's file via list_matching_files + read_partner_schema       │
+│    until one is found, or the walk is exhausted                     │
+│    -> baseline_status: "existing_config" | "bootstrapped" |          │
+│       "unavailable"                                                  │
+└────────────────────────────────────────────────────────────────┘
+        │  baseline (or None)
+        ▼
+┌────────────────────────────────────────────────────────────────┐
+│                       schema_diff.py                              │
+│  compare_schemas(baseline, current) -> PartnerSchemaDiff            │  → added/removed/rename-
+│    (skipped entirely if no baseline was found)                      │    candidates/reordered/
+└────────────────────────────────────────────────────────────────┘      type_changed
+        │
+        ▼  (always — regardless of whether a diff was computed)
+┌────────────────────────────────────────────────────────────────┐
+│                  schema_baseline_manager.py                       │
+│  save_baseline(current_snapshot)                                   │  → partner_baselines/
+│  "the current read becomes the next baseline"                       │    <market>/<et>.json
+└────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌───────────────────┐
+│ partner_monitor.py  │   run_schema_check_report(...) -> writes diff.json (machine-readable)
+│ "persist the result"│   + summary.txt (format_diff_summary, human-readable)
+└───────────────────┘
+        │
+        ▼
+   reports/partner_schema/<output_dir>/diff.json, summary.txt   ← the single source of truth,
+   same principle as SFVF's report_writer.generate_reports.
+```
+
+`partner_monitor.check_schema(...)` is the in-memory function that runs everything above except the final report-writing step; `run_schema_check_report(...)` wraps it and writes the two output files — the Schema Monitor's equivalent of `report_writer.generate_reports` for SFVF.
+
+---
+
+## 8. Module-by-module reference
+
+### `core/partner_models.py` — the nouns
+
+Pure Pydantic models, zero logic/I/O — same convention as `core/models.py`, kept in a separate file because this is a different domain (partner schema drift, not SFVF's validation-profile domain) that happens to reuse `DataType`.
+
+| Model | What it represents |
+|---|---|
+| `PartnerFilesConfig` | Top-level settings: `partnerfiles_root`, `bootstrap_lookback_months`, `default_file_format`, `file_formats` (`"{market}/{et}"` → format key) |
+| `PartnerColumnSchema` | One column's structural shape: `name`, `order` (explicit index, unlike `ColumnMetadata`), `data_type`. Deliberately lean — no sample values, no length stats, since this gets persisted long-term and diffed |
+| `PartnerSchemaSnapshot` | One schema read: `market`, `et`, `captured_yymm`, `source_file_name`, `file_format`, `captured_at`, `columns` |
+| `ColumnAdded` / `ColumnRemoved` | name/order/data_type of a column present in only one side of the diff |
+| `ColumnRenameCandidate` | `previous_name` → `current_name` at a shared `order` + `data_type` — a candidate, never asserted |
+| `ColumnReordered` | `name`, `previous_order`, `current_order` |
+| `ColumnTypeChanged` | `name`, `previous_type`, `current_type` |
+| `PartnerSchemaDiff` | The full structured diff: `market`/`et`, `baseline_yymm`/`current_yymm`, `is_bootstrap_baseline`, `has_changes`, and the five change lists above |
+| `SchemaCheckResult` | `snapshot`, `baseline` (nullable), `diff` (nullable — `None` only when no baseline was ever found), `baseline_status` |
+
+### `core/partner_config.py` — config loading
+
+Mirrors `profile_manager.load_profile`'s exists-check + `model_validate_json` pattern.
+
+- `load_partner_config(path="config/partner_config.json") -> PartnerFilesConfig` — raises `PartnerConfigNotFoundError` if missing.
+- `resolve_file_format(config, market, et) -> str` — looks up `f"{market}/{et}"` in `config.file_formats`, falls back to `config.default_file_format`.
+
+### `core/partner_paths.py` — the two genuinely new hard parts
+
+Kept together because both exist purely to satisfy the spec's "same code, no modification" requirement — across local vs. UNC roots, and across month boundaries.
+
+- **Path normalization:** `normalize_root(partnerfiles_root) -> PureWindowsPath` is the *only* place separator style is handled — it parses either `D:/SASData/Partnerfiles` (local, forward slashes) or `\\server\SASData\Partnerfiles` (UNC) deterministically, regardless of host OS. `resolve_et_dir(root, market, et) -> Path` joins onto it and raises `PartnerPathError` if the resulting directory doesn't exist — kept deliberately distinct from "no files matched" (`NoMatchingFilesError`, in `partner_monitor.py`) so a dead network mount doesn't look identical to an empty month. `resolve_pattern(pattern, yymm)` substitutes the `YYMM` placeholder. `list_matching_files(et_dir, pattern, yymm)` returns sorted glob matches.
+- **Month arithmetic:** `yymm_to_date` / `date_to_yymm` convert a `"2610"`-style token to/from a `datetime.date` (assumes `2000 + YY`). `decrement_yymm(yymm, months=1)` always goes through `dateutil.relativedelta` — never string or modulo math, because `2601 - 1 month` must produce `2512`, which naive arithmetic gets wrong. `walk_back_yymm(target_yymm, max_months)` yields `target-1, target-2, ..., target-max_months`, the exact sequence the bootstrap search walks.
+
+### `core/schema_readers.py` — pluggable schema reading via a formal interface
+
+```python
+class SchemaReader(ABC):
+    @abstractmethod
+    def read(self, file_path: Path) -> list[PartnerColumnSchema]: ...
+```
+
+Every format-specific reader implements this one-method interface; nothing outside this file ever branches on file format:
+
+- `DelimitedSchemaReader` — `.read()` calls `core.profiler.profile_file` and projects `(name, order, data_type)` off the result. Works now.
+- `FixedWidthSchemaReader` — `.read()` calls `core.profiler.profile_fixed_width_file`. Works now.
+- `SasSchemaReader` — `.read()` raises `NotImplementedError`. Needs `pyreadstat` and a real `.sas7bdat` sample to implement against (neither available yet — see the spec's Requirement 1 OPEN item). Filling this in is the *only* change required to add SAS support: implement `.read()`, nothing else in this file or downstream (`schema_diff.py`, `partner_monitor.py`) changes.
+
+`_READERS: dict[str, SchemaReader]` maps a `file_format` string (`"delimited"`, `"fixed_width"`, `"sas7bdat"`) to a reader instance — keyed on that explicit string from `partner_config.resolve_file_format`, **never** on file extension, because the spec's own filename patterns (`YYMM.M*`, `YYMM.T*`) are partner-assigned feed-type codes, not real extensions; sniffing off them would be actively wrong.
+
+`read_partner_schema(file_path, market, et, captured_yymm, file_format) -> PartnerSchemaSnapshot` is the module's one public entry point: looks up the reader, calls `.read()`, wraps `ProfilingError` into `SchemaReadError`, assembles the snapshot. `SchemaReadError` is also raised directly for an unregistered `file_format`.
+
+### `core/schema_diff.py` — the actual comparison logic
+
+**Not a reuse of `validator.check_schema`** (see Part I §2's validator section) — that function is a pass/fail name-set gate with no notion of order, type, or rename. This is a different, purpose-built comparison.
+
+- `compare_schemas(baseline, current) -> PartnerSchemaDiff` — matches columns by name between the two snapshots: a name present in both with a changed `order` → `ColumnReordered`; a changed `data_type` → `ColumnTypeChanged`; names only in `baseline` → candidates for `removed`; names only in `current` → candidates for `added`.
+- `_find_rename_candidates(removed, added)` — before finalizing `added`/`removed`, checks whether a removed column and an added column share the exact same `order` index *and* the same `data_type`; if so, it's a `ColumnRenameCandidate` instead, and both are pulled out of their respective add/remove lists. Deliberately conservative — "same position" means *exact* order-index equality, not proximity, so an unrelated shift earlier in the file (which pushes every later column's order up or down by one) makes a real rename fall back to a plain add+remove rather than risk flagging the wrong pair. This matches the spec's explicit instruction to flag ambiguity rather than guess.
+- `format_diff_summary(diff) -> str` — human-readable bullet-list rendering (the `summary.txt` content); prefixes with a note when `diff.is_bootstrap_baseline` is true, and says plainly "No schema changes detected" when `diff.has_changes` is false.
+
+### `core/schema_baseline_manager.py` — baseline persistence
+
+Mirrors `core/profile_manager.py`'s save/load-by-key pattern (`write_text(model.model_dump_json(indent=2))` / `Model.model_validate_json(...)`), with one deliberate difference: **no version suffix**. Every schema read overwrites the baseline for its `{market}/{et}` — per the spec's "every read becomes the next baseline" — so this is a single current value, not a version history.
+
+- `baseline_path(baselines_dir, market, et) -> Path` → `partner_baselines/<market>/<et>.json`.
+- `save_baseline(snapshot, baselines_dir)` / `load_baseline(market, et, baselines_dir)` (raises `BaselineNotFoundError`) / `list_baselines(baselines_dir)` (sorted by market, then et; empty list if the directory doesn't exist yet).
+
+### `core/partner_monitor.py` — the orchestrator
+
+- **`check_schema(config, market, et, pattern, target_yymm, baselines_dir) -> SchemaCheckResult`** — in-memory only, no report files. Resolves the target directory and current file (raises `NoMatchingFilesError` if the pattern matches nothing for `target_yymm`), reads its schema, then tries `load_baseline` — on `BaselineNotFoundError`, walks backward via `walk_back_yymm` up to `config.bootstrap_lookback_months` times, reading the first prior month that has a matching file. Diffs (if a baseline was found either way) via `compare_schemas`, tagging `is_bootstrap_baseline` when relevant. **Always** calls `save_baseline(current_snapshot)` before returning, regardless of whether a baseline or diff exists.
+- **`run_schema_check_report(...) -> dict[str, Path]`** — calls `check_schema` once, then writes `diff.json` (the `PartnerSchemaDiff` serialized, or the literal string `"null"` when no diff was computed) and `summary.txt` (via `format_diff_summary`, or an explanatory "no baseline available" message) to `output_dir`. This is the function to call for the full flow — the Schema Monitor's equivalent of `report_writer.generate_reports`.
+
+### `cli.py` — the Schema Monitor's subcommands
+
+```bash
+python cli.py partner-schema-check --market US --et UNP --pattern "YYMM.M*" --yymm 2610 \
+    [--config config/partner_config.json] [--baselines-dir partner_baselines] [--output-dir reports/partner_schema]
+python cli.py partner-list-baselines [--baselines-dir partner_baselines]
+```
+
+`cmd_partner_schema_check` loads the config, calls `run_schema_check_report`, prints the summary and output paths, then **reads `diff.json` back** (not a separate in-memory result — same "persisted file is the source of truth" principle as everywhere else in this repo) and calls `sys.exit(1)` if `has_changes` is true, so a scheduler/cron caller can alert on real drift without parsing stdout. `cmd_partner_list_baselines` just calls `list_baselines` and prints one line per snapshot. There is currently no Gradio tab for this feature — CLI-only for now, though nothing prevents adding one later, since `partner_monitor.py` has no UI coupling.
+
+---
+
+## 9. Why this split exists
+
+- **Config vs. path handling are deliberately separate modules** (`partner_config.py` vs `partner_paths.py`), even though both feed into the same flow. The spec explicitly wants "one helper used everywhere" for path building, distinct from "a small top-level settings file" for config — collapsing them would let ad hoc path string-building creep back in, which is exactly what the spec warns against.
+- **The `SchemaReader` interface exists so adding a file format never touches comparison or persistence logic.** `schema_diff.py`, `schema_baseline_manager.py`, and `partner_monitor.py` all operate on `PartnerColumnSchema`/`PartnerSchemaSnapshot` only — none of them know or care which reader produced a snapshot. Implementing real SAS support later means writing `SasSchemaReader.read()` and nothing else.
+- **`schema_diff.compare_schemas` is not built on `validator.check_schema`,** even though both compare column sets, because they answer different questions: `check_schema` is "can row-level validation proceed at all" (binary gate, name-set only); `compare_schemas` is "what exactly changed, structurally" (a full report, order/type/rename-aware). Forcing one into the other would have made both worse at their actual job.
+- **The current snapshot is always persisted as the new baseline**, independent of whether a diff was computed — because the spec's model is "every read becomes the next comparison point," not "only save a baseline when something changed."
+
+---
+
+## 10. Calling it from plain Python (no CLI, no UI)
+
+```python
+from pathlib import Path
+from core.partner_config import load_partner_config
+from core.partner_monitor import check_schema, run_schema_check_report, NoMatchingFilesError
+from core.partner_paths import PartnerPathError
+
+config = load_partner_config(Path("config/partner_config.json"))
+
+try:
+    result = check_schema(
+        config, market="US", et="UNP", pattern="YYMM.M*", target_yymm="2610",
+    )
+except PartnerPathError as exc:
+    raise SystemExit(f"Can't reach the partner directory: {exc}")
+except NoMatchingFilesError as exc:
+    raise SystemExit(f"Nothing to check: {exc}")
+
+print(result.baseline_status)          # "existing_config" | "bootstrapped" | "unavailable"
+if result.diff is not None:
+    print(result.diff.has_changes)
+    for candidate in result.diff.rename_candidates:
+        print(f"{candidate.previous_name} -> {candidate.current_name} (unconfirmed)")
+
+# Or, if you also want diff.json + summary.txt written to disk:
+paths = run_schema_check_report(
+    config, market="US", et="UNP", pattern="YYMM.M*", target_yymm="2610",
+    output_dir=Path("reports/partner_schema/us_unp_2610"),
+)
+```
+
+`check_schema` is the one to use for scripting/embedding (in-memory only); `run_schema_check_report` when you also want the two report files — same in-memory-vs-on-disk split as SFVF's `validate_file` vs `generate_reports` (§4).
+
+---
+
+## 11. Where the Schema Monitor's things live on disk
+
+```
+config/partner_config.json              ← PartnerFilesConfig (partnerfiles_root, lookback, formats)
+partner_baselines/<market>/<et>.json    ← latest PartnerSchemaSnapshot, one file per market/et (overwritten each run)
+reports/partner_schema/<output_dir>/
+    diff.json                            ← PartnerSchemaDiff, or "null" if no baseline was ever found
+    summary.txt                          ← human-readable rendering of the same
+```
+
+`partner_baselines/<market>/` and `reports/partner_schema/<output_dir>/` are created automatically (`Path.mkdir(parents=True, exist_ok=True)`), same as SFVF's `profiles/`/`reports/`.
+
+---
+
+## 12. Known limitations worth knowing before you extend this
+
+**v1 simplifications — deliberate, not oversights:**
+- **One `{market, et}` pair per invocation.** No batch config listing multiple targets; a scheduler/cron job loops externally by calling the CLI once per target.
+- **First-sorted-file-wins on a multi-file match.** If a pattern matches more than one file for the target month, the alphabetically-first is read; the others are silently skipped, not validated for schema agreement.
+- **Latest-baseline-only, no version history.** Each `save_baseline` overwrites the previous one — there's no way to ask "what did this schema look like 4 months ago" from the baseline store alone (only from re-reading the actual partner files, if they're still on disk).
+
+**Other things worth knowing:**
+- **Type inference runs on whatever rows are in that month's file** — same `profile_column` logic SFVF uses, so a column that's usually one type could coincidentally look like another in a small/unusual sample and produce a false `ColumnTypeChanged` entry. Not specially guarded against; treat an isolated type-change diff with the same skepticism SFVF's own docs apply to date-format ambiguity.
+- **`PartnerPathError` vs. `NoMatchingFilesError` vs. `SchemaReadError`** are three distinct failure modes, deliberately not collapsed: an unreachable directory (bad root, dead network mount, typo'd market/et), an empty month (directory reachable, nothing matched the pattern), and an unreadable/misconfigured file format, respectively.
+- **The SAS reader is a stub, not a partial implementation.** `SasSchemaReader.read()` always raises `NotImplementedError` — there is currently no partial SAS support to accidentally rely on.
+
+**Requirement 3 (AI-assisted quick fix) is not built.** `PartnerSchemaDiff.rename_candidates` is the extension seam a future implementation would consume directly — proposing a mapping for human approval. Per the spec, any such feature must never overwrite the original partner file (write to a copy or a mapping/normalization config only), must show a dry-run diff before any write, and requires explicit human confirmation — AI proposes, a human approves, never autonomous mutation.

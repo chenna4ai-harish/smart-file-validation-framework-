@@ -1,0 +1,8 @@
+{
+  "partnerfiles_root": "D:/SASData/Partnerfiles",
+  "bootstrap_lookback_months": 6,
+  "default_file_format": "delimited",
+  "file_formats": {
+    "US/UNP": "fixed_width"
+  }
+}

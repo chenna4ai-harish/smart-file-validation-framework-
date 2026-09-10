@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.models import (
+from core.models import (
     AllowedValuesRule,
     CharacterClassRule,
     ColumnMetadata,

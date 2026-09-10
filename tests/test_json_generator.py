@@ -1,10 +1,10 @@
-"""Tests for src.json_generator — building a ValidationProfile from profiler output."""
+"""Tests for core.json_generator — building a ValidationProfile from profiler output."""
 
 from pathlib import Path
 
-from src.json_generator import build_profile
-from src.models import AllowedValuesRule, ColumnValidationRules, FileType, UniqueConstraint
-from src.profiler import profile_file
+from core.json_generator import build_profile
+from core.models import AllowedValuesRule, ColumnValidationRules, FileType, UniqueConstraint
+from core.profiler import profile_file
 
 SAMPLE_FILE = Path(__file__).resolve().parent.parent / "sample_files" / "customers_sample.csv"
 

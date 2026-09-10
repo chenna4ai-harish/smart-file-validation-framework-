@@ -1,6 +1,6 @@
-"""Tests for src.utils date parsing — including the locale-independent month-name formats."""
+"""Tests for core.utils date parsing — including the locale-independent month-name formats."""
 
-from src.utils import detect_date_format, parse_date
+from core.utils import detect_date_format, parse_date
 
 
 def test_parse_date_accepts_dotted_formats():

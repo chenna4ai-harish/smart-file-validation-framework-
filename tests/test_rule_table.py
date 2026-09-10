@@ -1,8 +1,8 @@
-"""Tests for the rule-editor table conversion in src.json_generator (used by app.py's UI)."""
+"""Tests for the rule-editor table conversion in core.json_generator (used by app.py's UI)."""
 
 import pytest
 
-from src.json_generator import (
+from core.json_generator import (
     apply_column_layout,
     build_rule_table,
     colspecs_to_text,
@@ -11,7 +11,7 @@ from src.json_generator import (
     parse_rule_table,
     parse_unique_constraints,
 )
-from src.models import ColumnMetadata, DataType
+from core.models import ColumnMetadata, DataType
 
 
 def _columns_metadata():

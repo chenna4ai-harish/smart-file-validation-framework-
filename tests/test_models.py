@@ -1,6 +1,6 @@
-"""Tests for src.models — construction and JSON round-trip, no Gradio/pandas involved."""
+"""Tests for core.models — construction and JSON round-trip, no Gradio/pandas involved."""
 
-from src.models import (
+from core.models import (
     AllowedValuesRule,
     ColumnMetadata,
     ColumnProfile,

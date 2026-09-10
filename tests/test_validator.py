@@ -1,10 +1,10 @@
-"""Tests for src.validator — hand-checked sample with known-bad rows, headless."""
+"""Tests for core.validator — hand-checked sample with known-bad rows, headless."""
 
 from pathlib import Path
 
 import pytest
 
-from src.models import (
+from core.models import (
     AllowedValuesRule,
     ColumnMetadata,
     ColumnProfile,
@@ -16,7 +16,7 @@ from src.models import (
     UniqueConstraint,
     ValidationProfile,
 )
-from src.validator import SchemaMismatchError, validate_cell, validate_file
+from core.validator import SchemaMismatchError, validate_cell, validate_file
 
 SAMPLE_FILE = (
     Path(__file__).resolve().parent.parent / "sample_files" / "orders_validation_sample.csv"
@@ -259,7 +259,7 @@ def _build_fixed_width_profile(colspecs: list[list[int]]) -> ValidationProfile:
 
 
 def test_validate_file_fixed_width_reports_expected_errors():
-    from src.profiler import profile_fixed_width_file
+    from core.profiler import profile_fixed_width_file
 
     sample_dir = Path(__file__).resolve().parent.parent / "sample_files"
     _, _, colspecs = profile_fixed_width_file(sample_dir / "customers_fixed_width_sample.txt")

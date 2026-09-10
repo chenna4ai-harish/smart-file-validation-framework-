@@ -1,11 +1,11 @@
-"""Tests for src.profiler — headless, no Gradio involved."""
+"""Tests for core.profiler — headless, no Gradio involved."""
 
 from pathlib import Path
 
 import pytest
 
-from src.models import DataType, FileType
-from src.profiler import (
+from core.models import DataType, FileType
+from core.profiler import (
     ProfilingError,
     infer_fixed_width_colspecs,
     profile_file,

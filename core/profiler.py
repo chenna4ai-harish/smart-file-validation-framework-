@@ -22,8 +22,8 @@ from pathlib import Path
 import pandas as pd
 from charset_normalizer import from_path
 
-from src.models import ColumnMetadata, DataType, FileMetadata, FileType
-from src.utils import detect_date_format, is_float, is_int
+from core.models import ColumnMetadata, DataType, FileMetadata, FileType
+from core.utils import detect_date_format, is_float, is_int
 
 SAMPLE_VALUES_LIMIT = 5
 

@@ -1,7 +1,7 @@
 """Gradio UI for SFVF — presentation only.
 
 Per the UI/Backend Decoupling principle (requirements.md), every handler here
-only collects inputs, calls a backend function from src/, and renders the
+only collects inputs, calls a backend function from core/, and renders the
 result. No parsing, validation, or rule logic lives in this file. Previews of
 generated reports are read back from the files the backend just persisted, so
 the on-screen preview and the downloadable file can never drift apart.
@@ -15,7 +15,7 @@ from pathlib import Path
 import gradio as gr
 import pandas as pd
 
-from src.json_generator import (
+from core.json_generator import (
     apply_column_layout,
     build_profile,
     build_rule_table,
@@ -25,7 +25,7 @@ from src.json_generator import (
     parse_rule_table,
     parse_unique_constraints,
 )
-from src.profile_manager import (
+from core.profile_manager import (
     ProfileNotFoundError,
     clone_profile,
     delete_profile,
@@ -33,16 +33,16 @@ from src.profile_manager import (
     load_profile,
     save_profile,
 )
-from src.models import FileType
-from src.profiler import (
+from core.models import FileType
+from core.profiler import (
     ProfilingError,
     profile_file,
     profile_fixed_width_file,
     profile_fixed_width_file_from_colspecs,
     profile_json_file,
 )
-from src.report_writer import DEFAULT_REPORTS_DIR, generate_reports
-from src.validator import SchemaMismatchError
+from core.report_writer import DEFAULT_REPORTS_DIR, generate_reports
+from core.validator import SchemaMismatchError
 
 PREVIEW_ROW_LIMIT = 100
 FILE_TYPE_CHOICES = ["Delimited (CSV / Pipe / Tab — auto-detected)", "Fixed Width", "JSON"]

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from src.models import ValidationProfile
+from core.models import ValidationProfile
 
 DEFAULT_PROFILES_DIR = Path("profiles")
 

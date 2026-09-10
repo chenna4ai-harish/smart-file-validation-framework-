@@ -1,10 +1,10 @@
-"""Tests for src.profile_manager — save/load/list/delete/clone, headless, tmp_path isolated."""
+"""Tests for core.profile_manager — save/load/list/delete/clone, headless, tmp_path isolated."""
 
 import pytest
 
-from src.json_generator import build_profile
-from src.models import ColumnMetadata, DataType, FileMetadata, FileType
-from src.profile_manager import (
+from core.json_generator import build_profile
+from core.models import ColumnMetadata, DataType, FileMetadata, FileType
+from core.profile_manager import (
     ProfileNotFoundError,
     clone_profile,
     delete_profile,

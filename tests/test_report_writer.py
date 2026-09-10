@@ -1,11 +1,11 @@
-"""Tests for src.report_writer — persisted files match the in-memory validation result."""
+"""Tests for core.report_writer — persisted files match the in-memory validation result."""
 
 import json
 from pathlib import Path
 
 import pandas as pd
 
-from src.report_writer import generate_reports
+from core.report_writer import generate_reports
 from tests.test_validator import SAMPLE_FILE, _build_json_profile, _build_orders_profile
 
 

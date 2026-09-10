@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.models import (
+from core.models import (
     AllowedValuesRule,
     CharacterClassRule,
     ColumnValidationRules,
@@ -35,8 +35,8 @@ from src.models import (
     ValidationResult,
     ValidationSummary,
 )
-from src.profiler import json_keys_union, json_value_to_str, load_json_records
-from src.utils import is_float, is_int, parse_date
+from core.profiler import json_keys_union, json_value_to_str, load_json_records
+from core.utils import is_float, is_int, parse_date
 
 
 class SchemaMismatchError(Exception):

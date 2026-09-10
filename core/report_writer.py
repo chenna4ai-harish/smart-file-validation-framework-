@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.models import ValidationProfile, ValidationResult
-from src.validator import load_file_for_profile, validate_dataframe
+from core.models import ValidationProfile, ValidationResult
+from core.validator import load_file_for_profile, validate_dataframe
 
 DEFAULT_REPORTS_DIR = Path("reports")
 
