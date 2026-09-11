@@ -13,10 +13,54 @@ profile domain (see its own module docstring); this is a different domain
 from __future__ import annotations
 
 from datetime import datetime
+from enum import Enum
 
 from pydantic import BaseModel, Field
 
 from core.models import DataType
+
+# Composite config key used by file_formats/encoding_hints/header_overrides.
+SOURCE_KEY = "'{MARKET}/{PARTNER_CODE}/{ET}'"
+
+
+class HeaderOverride(BaseModel):
+    """Explicit per-source override, checked before core/preamble_detector.py runs at all.
+
+    header_tokens (a literal expected header signature) wins if both are set —
+    it's stronger evidence than a raw line number, which drifts by
+    construction (that's the whole reason detection exists).
+    """
+
+    header_line_index: int | None = None
+    header_tokens: list[str] | None = None
+
+
+class HeaderDetectionOutcome(str, Enum):
+    OK = "OK"
+    PREAMBLE_DRIFT = "PREAMBLE_DRIFT"
+    SCHEMA_MISMATCH = "SCHEMA_MISMATCH"
+    LOW_CONFIDENCE_STOP = "LOW_CONFIDENCE_STOP"
+
+
+class HeaderDetectionResult(BaseModel):
+    """Everything core/preamble_detector.py's detect_header() determined about one file.
+
+    header_line_index/preamble_line_count are an OBSERVATION, not the thing
+    being matched against — the header_tokens signature is what gets
+    persisted as the next baseline (via the normal schema_baseline_manager
+    path, no parallel save mechanism).
+    """
+
+    encoding: str
+    file_format: str
+    delimiter: str | None = None
+    header_line_index: int | None = None
+    preamble_line_count: int | None = None
+    header_tokens: list[str] = Field(default_factory=list)
+    confidence: float = 0.0
+    candidate_lines: list[str] = Field(default_factory=list)
+    outcome: HeaderDetectionOutcome
+    message: str
 
 
 class PartnerFilesConfig(BaseModel):
@@ -27,7 +71,19 @@ class PartnerFilesConfig(BaseModel):
     default_file_format: str = "delimited"
     file_formats: dict[str, str] = Field(
         default_factory=dict,
-        description="'{MARKET}/{ET}' -> file format key (e.g. 'delimited', 'fixed_width', 'sas7bdat').",
+        description=f"{SOURCE_KEY} -> file format key (e.g. 'delimited', 'fixed_width', 'sas7bdat').",
+    )
+    encoding_hints: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            f"{SOURCE_KEY} -> preferred encoding. A hint, not a fact — validated (must "
+            "actually decode the sample cleanly) rather than trusted blindly, since "
+            "encoding can drift for a source between months."
+        ),
+    )
+    header_overrides: dict[str, HeaderOverride] = Field(
+        default_factory=dict,
+        description=f"{SOURCE_KEY} -> explicit header location, skips detection entirely.",
     )
 
 
@@ -46,13 +102,24 @@ class PartnerColumnSchema(BaseModel):
 
 
 class PartnerSchemaSnapshot(BaseModel):
-    """A single schema read, captured for one {market}/{et} at one YYMM."""
+    """A single schema read, captured for one {market}/{partner_code}/{et} at one YYMM."""
 
     market: str
+    partner_code: str
     et: str
     captured_yymm: str
     source_file_name: str
     file_format: str
+    encoding: str = "utf-8"
+    delimiter: str | None = None
+    preamble_line_count: int = Field(
+        default=0,
+        description=(
+            "Informational observation from the run that captured this snapshot — "
+            "never treated as authoritative on the next run, which re-locates the "
+            "header via its token signature (this snapshot's columns) instead."
+        ),
+    )
     captured_at: datetime = Field(default_factory=datetime.now)
     columns: list[PartnerColumnSchema]
 
@@ -91,14 +158,23 @@ class ColumnTypeChanged(BaseModel):
 
 
 class PartnerSchemaDiff(BaseModel):
-    """Structured previous-vs-current comparison for one {market}/{et}."""
+    """Structured previous-vs-current comparison for one {market}/{partner_code}/{et}."""
 
     market: str
+    partner_code: str
     et: str
     baseline_yymm: str
     current_yymm: str
     is_bootstrap_baseline: bool
     has_changes: bool
+    preamble_drift_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the header physically moved between baseline and current reads "
+            "but the same header token signature was still found (PREAMBLE_DRIFT). "
+            "Never implies has_changes — a moved preamble is not a schema change."
+        ),
+    )
     added: list[ColumnAdded] = Field(default_factory=list)
     removed: list[ColumnRemoved] = Field(default_factory=list)
     rename_candidates: list[ColumnRenameCandidate] = Field(default_factory=list)
@@ -114,4 +190,15 @@ class SchemaCheckResult(BaseModel):
     diff: PartnerSchemaDiff | None
     baseline_status: str = Field(
         description="'existing_config' | 'bootstrapped' | 'unavailable'"
+    )
+    ignored_current_files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Other files that also matched the pattern for the target month but were "
+            "not read (first-sorted-match-wins, v1 simplification)."
+        ),
+    )
+    ignored_baseline_files: list[str] = Field(
+        default_factory=list,
+        description="Same, for whichever prior month's file was used to bootstrap the baseline.",
     )

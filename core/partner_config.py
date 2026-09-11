@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.partner_models import PartnerFilesConfig
+from core.partner_models import HeaderOverride, PartnerFilesConfig
 
 DEFAULT_CONFIG_PATH = Path("config/partner_config.json")
 
@@ -23,5 +23,21 @@ def load_partner_config(path: Path = DEFAULT_CONFIG_PATH) -> PartnerFilesConfig:
     return PartnerFilesConfig.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def resolve_file_format(config: PartnerFilesConfig, market: str, et: str) -> str:
-    return config.file_formats.get(f"{market}/{et}", config.default_file_format)
+def _source_key(market: str, partner_code: str, et: str) -> str:
+    return f"{market}/{partner_code}/{et}"
+
+
+def resolve_file_format(config: PartnerFilesConfig, market: str, partner_code: str, et: str) -> str:
+    return config.file_formats.get(_source_key(market, partner_code, et), config.default_file_format)
+
+
+def resolve_encoding_hint(
+    config: PartnerFilesConfig, market: str, partner_code: str, et: str
+) -> str | None:
+    return config.encoding_hints.get(_source_key(market, partner_code, et))
+
+
+def resolve_header_override(
+    config: PartnerFilesConfig, market: str, partner_code: str, et: str
+) -> HeaderOverride | None:
+    return config.header_overrides.get(_source_key(market, partner_code, et))

@@ -8,6 +8,7 @@ from core.schema_diff import compare_schemas, format_diff_summary
 def _snapshot(columns, yymm="2610"):
     return PartnerSchemaSnapshot(
         market="US",
+        partner_code="k031",
         et="UNP",
         captured_yymm=yymm,
         source_file_name=f"{yymm}.M001",

@@ -71,14 +71,14 @@ def normalize_root(partnerfiles_root: str) -> PureWindowsPath:
     return PureWindowsPath(partnerfiles_root)
 
 
-def resolve_et_dir(partnerfiles_root: str, market: str, et: str) -> Path:
-    joined = normalize_root(partnerfiles_root) / market / et
+def resolve_et_dir(partnerfiles_root: str, market: str, partner_code: str, et: str) -> Path:
+    joined = normalize_root(partnerfiles_root) / market / partner_code / et
     et_dir = Path(str(joined))
     if not et_dir.exists():
         raise PartnerPathError(
             f"Partner directory not found or not reachable: {et_dir} "
-            f"(check partnerfiles_root, MARKET, and ET — a dead network mount "
-            f"looks the same as a typo from here)."
+            f"(check partnerfiles_root, MARKET, PARTNER_CODE, and ET — a dead network "
+            f"mount looks the same as a typo from here)."
         )
     return et_dir
 

@@ -73,6 +73,7 @@ def cmd_partner_schema_check(args: argparse.Namespace) -> None:
     paths = run_schema_check_report(
         config,
         market=args.market,
+        partner_code=args.partner_code,
         et=args.et,
         pattern=args.pattern,
         target_yymm=args.yymm,
@@ -94,8 +95,9 @@ def cmd_partner_schema_check(args: argparse.Namespace) -> None:
 def cmd_partner_list_baselines(args: argparse.Namespace) -> None:
     for snapshot in list_baselines(Path(args.baselines_dir)):
         print(
-            f"{snapshot.market}/{snapshot.et}: captured_yymm={snapshot.captured_yymm} "
-            f"({len(snapshot.columns)} columns, format={snapshot.file_format})"
+            f"{snapshot.market}/{snapshot.partner_code}/{snapshot.et}: "
+            f"captured_yymm={snapshot.captured_yymm} ({len(snapshot.columns)} columns, "
+            f"format={snapshot.file_format}, preamble_lines={snapshot.preamble_line_count})"
         )
 
 
@@ -147,6 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check a partner file's schema against its saved baseline (or bootstrap one) and report drift",
     )
     partner_check_parser.add_argument("--market", required=True)
+    partner_check_parser.add_argument(
+        "--partner-code", required=True, help="Partner sub-code between MARKET and ET, e.g. 'k031'"
+    )
     partner_check_parser.add_argument("--et", required=True)
     partner_check_parser.add_argument(
         "--pattern", required=True, help="Filename pattern with a YYMM placeholder, e.g. 'YYMM.M*'"

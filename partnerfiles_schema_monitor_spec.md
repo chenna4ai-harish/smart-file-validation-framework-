@@ -9,6 +9,23 @@
 > **OPEN** are decisions the author still needs to make; items marked
 > **ASSUMPTION** are my working guesses that should be confirmed or corrected.
 
+> **Status update (post-build):** two things resolved since this was written,
+> annotated inline below where most relevant rather than rewriting the
+> document — see `core/preamble_detector.py` and `TECHNICAL_DOCUMENTATION.md`
+> Part II for the full design:
+> 1. **Header presence (§1)** — real partner files turned out to carry a header
+>    row, but preceded by a variable-length, drifting metadata preamble (e.g. 8
+>    lines of title/metadata becomes 10 the next month). The header is located
+>    structurally (matching the previous read's column-name tokens, or a
+>    cold-start heuristic on the first read) — never a hardcoded skip count.
+> 2. **Path shape (§0, §2, §3)** — real partner paths turned out to be one level
+>    deeper than assumed: `{partnerfiles_root}/{MARKET}/{PARTNER_CODE}/{ET}/...`,
+>    e.g. `HK/k031/UNP`. Two different partners can share a `{MARKET, ET}` pair
+>    (`k031` and `k144`, both feed `.T1`, with different layouts) — `ET`/feed
+>    code alone doesn't identify a layout. Every `{MARKET}/{ET}` key below
+>    (schema config, `file_formats`, baseline storage) is actually keyed by
+>    `{MARKET}/{PARTNER_CODE}/{ET}`.
+
 ---
 
 ## 0. Configuration (from the original task)
@@ -59,7 +76,9 @@ hardcoded `/`. A stray `/` inside a `\\server\...` UNC path can fail.
   whose schema is binary metadata (needs `pyreadstat`/SAS). All of Requirement 1
   depends on this.
 - **OPEN — Header presence.** Do the files carry a header row, or is the column
-  layout defined elsewhere (fixed-width spec)?
+  layout defined elsewhere (fixed-width spec)? **RESOLVED:** files do carry a
+  header row (for the delimited/fixed-width formats implemented), but it isn't
+  necessarily the first line — see the status update above.
 - **OPEN — `YYMM` semantics.** Is `YYMM` in the pattern a placeholder the tool
   fills based on the target month, or does the user type the literal digits?
   **ASSUMPTION:** it is a placeholder the tool resolves per target month.
@@ -127,6 +146,12 @@ baseline.
   ]
 }
 ```
+
+**RESOLVED (actual persisted shape, `core/partner_models.py`'s `PartnerSchemaSnapshot`):**
+adds `partner_code` (see the status update above), plus `source_file_name`, `file_format`,
+`encoding`, `delimiter`, `preamble_line_count`, `captured_at` — the last four purely
+informational/diagnostic, never re-trusted as authoritative on the next run. The `columns`
+list itself **is** the header signature the next run's header-location matches against.
 
 ---
 

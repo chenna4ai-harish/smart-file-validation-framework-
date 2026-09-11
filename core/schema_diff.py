@@ -102,6 +102,7 @@ def compare_schemas(
 
     return PartnerSchemaDiff(
         market=current.market,
+        partner_code=current.partner_code,
         et=current.et,
         baseline_yymm=baseline.captured_yymm,
         current_yymm=current.captured_yymm,
@@ -119,10 +120,12 @@ def format_diff_summary(diff: PartnerSchemaDiff) -> str:
     """Human-readable bullet-list rendering of a PartnerSchemaDiff."""
 
     header = (
-        f"Schema check for {diff.market}/{diff.et}: baseline={diff.baseline_yymm} "
-        f"vs current={diff.current_yymm}"
+        f"Schema check for {diff.market}/{diff.partner_code}/{diff.et}: "
+        f"baseline={diff.baseline_yymm} vs current={diff.current_yymm}"
         + (" (baseline was bootstrapped from a prior month)" if diff.is_bootstrap_baseline else "")
     )
+    if diff.preamble_drift_note:
+        header = f"{header}\nNote (not a schema change): {diff.preamble_drift_note}"
 
     if not diff.has_changes:
         return f"{header}\nNo schema changes detected."

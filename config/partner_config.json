@@ -3,6 +3,10 @@
   "bootstrap_lookback_months": 6,
   "default_file_format": "delimited",
   "file_formats": {
-    "US/UNP": "fixed_width"
-  }
+    "US/k031/UNP": "fixed_width"
+  },
+  "encoding_hints": {
+    "HK/k031/UNP": "big5"
+  },
+  "header_overrides": {}
 }

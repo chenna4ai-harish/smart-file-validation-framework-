@@ -49,7 +49,51 @@ class ProfilingError(Exception):
     """Raised when a sample file cannot be profiled (corrupt, unreadable, etc.)."""
 
 
-def detect_encoding(file_path: Path) -> str:
+_BOM_ENCODINGS: list[tuple[bytes, str]] = [
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+]
+
+
+def _detect_bom(file_path: Path) -> str | None:
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return None
+    for bom, encoding in _BOM_ENCODINGS:
+        if head.startswith(bom):
+            return encoding
+    return None
+
+
+def _hint_decodes_cleanly(file_path: Path, encoding: str) -> bool:
+    """A hint is a bias, never trusted blindly — encoding can drift for a source
+    between runs, so it must actually decode the sample before being used."""
+    try:
+        with open(file_path, encoding=encoding) as f:
+            f.read(8192)
+        return True
+    except (OSError, UnicodeDecodeError, LookupError):
+        return False
+
+
+def detect_encoding(file_path: Path, encoding_hint: str | None = None) -> str:
+    """Detects a file's encoding: BOM first (unambiguous when present), then an
+    optional per-source hint (only if it actually decodes the sample — never
+    trusted blindly, since encoding can drift for the same source over time),
+    then charset-normalizer's best guess.
+    """
+    bom_encoding = _detect_bom(file_path)
+    if bom_encoding is not None:
+        return bom_encoding
+
+    if encoding_hint and _hint_decodes_cleanly(file_path, encoding_hint):
+        return encoding_hint
+
     try:
         result = from_path(file_path).best()
     except Exception as exc:
@@ -59,10 +103,15 @@ def detect_encoding(file_path: Path) -> str:
     return result.encoding
 
 
-def detect_dialect(file_path: Path, encoding: str) -> tuple[str, str | None, bool]:
-    """Returns (delimiter, quote_char, header_exists)."""
+def detect_dialect(
+    file_path: Path, encoding: str, skip_rows: int = 0
+) -> tuple[str, str | None, bool]:
+    """Returns (delimiter, quote_char, header_exists), sniffed starting at skip_rows."""
     try:
         with open(file_path, encoding=encoding, newline="") as f:
+            for _ in range(skip_rows):
+                if f.readline() == "":
+                    break
             sample = f.read(8192)
     except (OSError, UnicodeDecodeError) as exc:
         raise ProfilingError(f"Could not read sample from {file_path.name}: {exc}") from exc
@@ -142,8 +191,14 @@ def profile_column(column_name: str, raw_values: list[str]) -> ColumnMetadata:
     )
 
 
-def profile_file(file_path: str | Path) -> tuple[FileMetadata, list[ColumnMetadata]]:
+def profile_file(
+    file_path: str | Path, skip_rows: int = 0, encoding_hint: str | None = None
+) -> tuple[FileMetadata, list[ColumnMetadata]]:
     """Profiles a sample CSV file, returning file metadata and per-column metadata.
+
+    skip_rows skips a leading preamble (default 0 — unused by SFVF's own callers,
+    threaded in for the PartnerFiles Schema Monitor's header-location detection,
+    see core/preamble_detector.py) before dialect sniffing and reading begin.
 
     Raises ProfilingError if the file cannot be read or parsed.
     """
@@ -152,8 +207,8 @@ def profile_file(file_path: str | Path) -> tuple[FileMetadata, list[ColumnMetada
     if not path.exists():
         raise ProfilingError(f"File not found: {path}")
 
-    encoding = detect_encoding(path)
-    delimiter, quote_char, header_exists = detect_dialect(path, encoding)
+    encoding = detect_encoding(path, encoding_hint)
+    delimiter, quote_char, header_exists = detect_dialect(path, encoding, skip_rows)
 
     try:
         df = pd.read_csv(
@@ -165,6 +220,7 @@ def profile_file(file_path: str | Path) -> tuple[FileMetadata, list[ColumnMetada
             keep_default_na=False,
             na_filter=False,
             header=0 if header_exists else None,
+            skiprows=skip_rows,
         )
     except (pd.errors.ParserError, UnicodeDecodeError, OSError) as exc:
         raise ProfilingError(f"Could not parse {path.name} as CSV: {exc}") from exc
@@ -310,7 +366,7 @@ def infer_fixed_width_colspecs(lines: list[str]) -> list[list[int]]:
 
 
 def _profile_fixed_width_with_colspecs(
-    path: Path, colspecs: list[list[int]], header_exists: bool, encoding: str
+    path: Path, colspecs: list[list[int]], header_exists: bool, encoding: str, skip_lines: int = 0
 ) -> tuple[FileMetadata, list[ColumnMetadata]]:
     try:
         df = pd.read_fwf(
@@ -321,6 +377,7 @@ def _profile_fixed_width_with_colspecs(
             header=0 if header_exists else None,
             keep_default_na=False,
             na_filter=False,
+            skiprows=skip_lines,
         )
     except (pd.errors.ParserError, UnicodeDecodeError, OSError) as exc:
         raise ProfilingError(f"Could not parse {path.name} as a fixed-width file: {exc}") from exc
@@ -352,13 +409,22 @@ def _profile_fixed_width_with_colspecs(
 
 
 def profile_fixed_width_file(
-    file_path: str | Path, header_exists: bool = True
+    file_path: str | Path,
+    header_exists: bool = True,
+    skip_lines: int = 0,
+    encoding_hint: str | None = None,
 ) -> tuple[FileMetadata, list[ColumnMetadata], list[list[int]]]:
     """Profiles a fixed-width text file, inferring column boundaries from whitespace gaps.
 
     header_exists can't be reliably auto-detected for fixed-width text (there's
     no delimiter signal for csv.Sniffer to use), so it's an explicit parameter
     rather than guessed — see Edge Cases: Fixed-Width Column Detection.
+
+    skip_lines skips a leading preamble, counted in raw physical lines of the
+    file (before blank-line filtering) — default 0 for SFVF's own callers, set
+    by the PartnerFiles Schema Monitor's header-location detection (see
+    core/preamble_detector.py) for partner files with a variable-length
+    metadata block before the real header.
 
     Returns (file_metadata, columns_metadata, colspecs) — colspecs must be
     persisted on the saved profile so future validation runs use the same
@@ -369,13 +435,14 @@ def profile_fixed_width_file(
     if not path.exists():
         raise ProfilingError(f"File not found: {path}")
 
-    encoding = detect_encoding(path)
+    encoding = detect_encoding(path, encoding_hint)
     try:
         with open(path, encoding=encoding) as f:
             raw_lines = [line.rstrip("\r\n") for line in f]
     except (OSError, UnicodeDecodeError) as exc:
         raise ProfilingError(f"Could not read {path.name}: {exc}") from exc
 
+    raw_lines = raw_lines[skip_lines:]
     lines = [line for line in raw_lines if line.strip() != ""]
     if not lines:
         raise ProfilingError(f"{path.name} is empty.")
@@ -385,7 +452,7 @@ def profile_fixed_width_file(
         raise ProfilingError(f"Could not infer fixed-width column boundaries for {path.name}.")
 
     file_metadata, columns_metadata = _profile_fixed_width_with_colspecs(
-        path, colspecs, header_exists, encoding
+        path, colspecs, header_exists, encoding, skip_lines
     )
     return file_metadata, columns_metadata, colspecs
 

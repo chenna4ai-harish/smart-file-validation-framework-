@@ -59,14 +59,14 @@ def test_normalize_root_handles_unc_path():
 
 def test_resolve_et_dir_raises_distinct_error_when_missing(tmp_path):
     with pytest.raises(PartnerPathError):
-        resolve_et_dir(str(tmp_path), "US", "UNP")
+        resolve_et_dir(str(tmp_path), "US", "k031", "UNP")
 
 
 def test_resolve_et_dir_returns_path_when_present(tmp_path):
-    et_dir = tmp_path / "US" / "UNP"
+    et_dir = tmp_path / "US" / "k031" / "UNP"
     et_dir.mkdir(parents=True)
 
-    resolved = resolve_et_dir(str(tmp_path), "US", "UNP")
+    resolved = resolve_et_dir(str(tmp_path), "US", "k031", "UNP")
 
     assert resolved == et_dir
 

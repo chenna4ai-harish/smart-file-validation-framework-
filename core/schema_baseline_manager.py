@@ -21,25 +21,25 @@ class BaselineNotFoundError(Exception):
     """Raised when no baseline exists yet for a given {market}/{et}."""
 
 
-def baseline_path(baselines_dir: Path, market: str, et: str) -> Path:
-    return baselines_dir / market / f"{et}.json"
+def baseline_path(baselines_dir: Path, market: str, partner_code: str, et: str) -> Path:
+    return baselines_dir / market / partner_code / f"{et}.json"
 
 
 def save_baseline(
     snapshot: PartnerSchemaSnapshot, baselines_dir: Path = DEFAULT_BASELINES_DIR
 ) -> Path:
-    path = baseline_path(baselines_dir, snapshot.market, snapshot.et)
+    path = baseline_path(baselines_dir, snapshot.market, snapshot.partner_code, snapshot.et)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(snapshot.model_dump_json(indent=2), encoding="utf-8")
     return path
 
 
 def load_baseline(
-    market: str, et: str, baselines_dir: Path = DEFAULT_BASELINES_DIR
+    market: str, partner_code: str, et: str, baselines_dir: Path = DEFAULT_BASELINES_DIR
 ) -> PartnerSchemaSnapshot:
-    path = baseline_path(baselines_dir, market, et)
+    path = baseline_path(baselines_dir, market, partner_code, et)
     if not path.exists():
-        raise BaselineNotFoundError(f"No baseline for {market}/{et} at {path}")
+        raise BaselineNotFoundError(f"No baseline for {market}/{partner_code}/{et} at {path}")
     return PartnerSchemaSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
 
 
@@ -48,6 +48,6 @@ def list_baselines(baselines_dir: Path = DEFAULT_BASELINES_DIR) -> list[PartnerS
         return []
     snapshots = [
         PartnerSchemaSnapshot.model_validate_json(p.read_text(encoding="utf-8"))
-        for p in sorted(baselines_dir.glob("*/*.json"))
+        for p in sorted(baselines_dir.glob("*/*/*.json"))
     ]
-    return sorted(snapshots, key=lambda s: (s.market, s.et))
+    return sorted(snapshots, key=lambda s: (s.market, s.partner_code, s.et))
